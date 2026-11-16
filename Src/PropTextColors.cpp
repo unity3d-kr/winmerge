@@ -56,7 +56,7 @@ BEGIN_MESSAGE_MAP(PropTextColors, OptionsPanel)
 	ON_BN_CLICKED(IDC_SELECTION_TEXT_COLOR, OnSelectionTextColor)
 	ON_BN_CLICKED(IDC_MARGIN_BKGD_COLOR, OnMarginBackgroundColor)
 	// The gutter slots share one handler; the button id selects the slot.
-	ON_CONTROL_RANGE(BN_CLICKED, IDC_BLAME_TINT_COLOR0, IDC_BLAME_TINT_COLOR6, OnBlameTintColor)
+	ON_CONTROL_RANGE(BN_CLICKED, IDC_BLAME_TINT_COLOR0, IDC_BLAME_TINT_COLOR11, OnBlameTintColor)
 	//}}AFX_MSG_MAP
 END_MESSAGE_MAP()
 
