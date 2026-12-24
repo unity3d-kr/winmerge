@@ -92,6 +92,7 @@ BEGIN_MESSAGE_MAP(CMergeEditView, CGhostTextView)
 	//{{AFX_MSG_MAP(CMergeEditView)
 	ON_WM_CONTEXTMENU()
 	ON_WM_TIMER()
+	ON_WM_LBUTTONDOWN()
 	ON_WM_LBUTTONDBLCLK()
 	ON_WM_LBUTTONUP()
 	ON_WM_RBUTTONUP()
@@ -815,6 +816,45 @@ void CMergeEditView::GetLineColors(int nLineIndex, CEColor & crBkgnd,
  * This version allows caller to suppress particular flags
  */
 void CMergeEditView::GetLineColors2(int nLineIndex, DWORD ignoreFlags, CEColor & crBkgnd,
+                                CEColor & crText, bool & bDrawWhitespace)
+{
+	GetLineColorsCore(nLineIndex, ignoreFlags, crBkgnd, crText, bDrawWhitespace);
+
+	// A line of the author picked in the gutter is painted in that author's
+	// tone on top of whatever the diff and syntax colours resolved to, so the
+	// author's lines can be found across the whole file at a glance. Whitespace
+	// is filled with the same tone so the highlight spans the full row, not
+	// only the characters the line happens to contain.
+	if (IsBlameHighlighted(nLineIndex))
+	{
+		crBkgnd = GetBlameHighlightColor();
+		bDrawWhitespace = true;
+	}
+}
+
+/**
+ * @brief Colors for one line, leaving the blame author highlight out.
+ *
+ * The location pane uses this: its bars already show the difference colors and
+ * paints the author highlight over them separately, so it must not see the
+ * author highlight in the colors it resolves.
+ */
+void CMergeEditView::GetDiffLineColors(int nLineIndex, CEColor & crBkgnd,
+                                CEColor & crText, bool & bDrawWhitespace)
+{
+	GetLineColorsCore(nLineIndex, 0, crBkgnd, crText, bDrawWhitespace);
+}
+
+/**
+ * @brief Determine text and background color for line
+ * @param [in] nLineIndex Index of line in view (NOT line in file)
+ * @param [in] ignoreFlags Flags that caller wishes ignored
+ * @param [out] crBkgnd Backround color for line
+ * @param [out] crText Text color for line
+ *
+ * This version allows caller to suppress particular flags
+ */
+void CMergeEditView::GetLineColorsCore(int nLineIndex, DWORD ignoreFlags, CEColor & crBkgnd,
                                 CEColor & crText, bool & bDrawWhitespace)
 {
 	if (GetLineCount() <= nLineIndex)
@@ -1625,6 +1665,25 @@ bool CMergeEditView::IsLineInCurrentDiff(int nLine) const
 	if (curDiff == -1)
 		return false;
 	return pd->m_diffList.LineInDiff(nLine, curDiff);
+}
+
+/**
+ * @brief Called when the left mouse button is pressed.
+ *
+ * A click on the author cell of the blame gutter picks that author for
+ * highlighting instead of starting a line selection; every other click keeps
+ * the base view's behaviour.
+ */
+void CMergeEditView::OnLButtonDown(UINT nFlags, CPoint point)
+{
+	if (HandleBlameAuthorClick(point))
+	{
+		// The base click handler focuses the view; the consumed click has to
+		// do the same or keyboard shortcuts would keep going to the old pane.
+		SetFocus();
+		return;
+	}
+	CCrystalEditView::OnLButtonDown(nFlags, point);
 }
 
 /**
@@ -4269,6 +4328,27 @@ void CMergeEditView::SetBlameColumnVisible(int column, bool visible)
 static constexpr int BLAME_TINT_PERCENT = 45;
 
 /**
+ * @brief Mix used for the lines of the author picked in the gutter.
+ *
+ * Those lines are the answer to "where else did this author work", so the tone
+ * has to stand apart from both the plain background and the diff colors. The
+ * text background is mixed a bit harder than the gutter tint; the gutter band
+ * of that author is mixed harder still, because it is only a few characters
+ * wide.
+ */
+static constexpr int BLAME_HIGHLIGHT_PERCENT = 55;
+static constexpr int BLAME_SELECT_BAND_PERCENT = 78;
+
+/**
+ * @brief Mix used for the code lines of the untinted busiest author.
+ *
+ * That author has no accent to draw a tone from, so its pick gets a light
+ * neutral grey instead: strong enough to trace the lines, soft enough to
+ * stay a background behind the syntax colours.
+ */
+static constexpr int BLAME_PLAIN_HIGHLIGHT_PERCENT = 30;
+
+/**
  * @brief Case folded author name used as the tint lookup key.
  */
 static std::wstring BlameAuthorKey(const std::wstring& author)
@@ -4280,12 +4360,24 @@ static std::wstring BlameAuthorKey(const std::wstring& author)
 }
 
 /**
- * @brief Blend one accent tone into a base colour.
+ * @brief Case insensitive author comparison that does not allocate.
+ *
+ * Used on paint paths, where the author is compared for every visible line.
  */
-static CEColor BlendBlameTint(CEColor base, int index)
+static bool BlameAuthorEquals(const std::wstring& left, const std::wstring& right)
 {
-	const COLORREF accent = BlameTint::GetColor(index % BlameTint::COUNT);
-	const int percent = BLAME_TINT_PERCENT;
+	return CompareStringOrdinal(left.c_str(), static_cast<int>(left.size()),
+		right.c_str(), static_cast<int>(right.size()), TRUE) == CSTR_EQUAL;
+}
+
+/**
+ * @brief Blend a tone into a base colour.
+ * @param [in] base    Colour the mix starts from.
+ * @param [in] accent  Tone that wins over the base.
+ * @param [in] percent How much of the accent wins over the base.
+ */
+static CEColor BlendBlameColor(CEColor base, COLORREF accent, int percent)
+{
 	auto mix = [percent](uint8_t from, uint8_t to) -> uint8_t
 	{
 		return static_cast<uint8_t>((from * (100 - percent) + to * percent) / 100);
@@ -4293,6 +4385,15 @@ static CEColor BlendBlameTint(CEColor base, int index)
 	return CEColor(mix(base.GetRVal(), GetRValue(accent)),
 		mix(base.GetGVal(), GetGValue(accent)),
 		mix(base.GetBVal(), GetBValue(accent)));
+}
+
+/**
+ * @brief Blend one accent tone into a base colour.
+ * @param [in] percent How much of the accent wins over the base.
+ */
+static CEColor BlendBlameTint(CEColor base, int index, int percent)
+{
+	return BlendBlameColor(base, BlameTint::GetColor(index % BlameTint::COUNT), percent);
 }
 
 /**
@@ -4411,8 +4512,11 @@ void CMergeEditView::ClearBlame()
 {
 	if (m_pBlame == nullptr)
 		return;
+	m_blameSelectedAuthor.clear();
+	m_blameSelectedAccent = -1;
 	m_pBlame.reset();
 	UpdateBlameLayout();
+	RepaintLocationPane();
 }
 
 /**
@@ -4431,7 +4535,11 @@ void CMergeEditView::UpdateBlameTints()
 	m_blameTints.clear();
 
 	if (m_pBlame == nullptr)
+	{
+		m_blameSelectedAuthor.clear();
+		m_blameSelectedAccent = -1;
 		return;
+	}
 
 	// Count the lines each author wrote. Author names are compared case
 	// insensitively because svn servers do not normalise them.
@@ -4443,7 +4551,11 @@ void CMergeEditView::UpdateBlameTints()
 		++lineCounts[BlameAuthorKey(line.author)];
 	}
 	if (lineCounts.empty())
+	{
+		m_blameSelectedAuthor.clear();
+		m_blameSelectedAccent = -1;
 		return;
+	}
 
 	// Busiest author keeps the plain colour. Ties fall back to the alphabetical
 	// order of the map so the same blame data always looks the same.
@@ -4470,6 +4582,11 @@ void CMergeEditView::UpdateBlameTints()
 	for (size_t i = 0; i < ranked.size(); ++i)
 		m_blameTints[ranked[i].second] = static_cast<int>(i % BlameTint::COUNT);
 
+	// The accents are handed out by rank, so a reloaded blame can move the
+	// picked author to a different slot; resolve it again, and drop the pick
+	// when the author is no longer in the data at all.
+	ResolveBlameSelectedAccent();
+
 	BlameTrace(L"UpdateBlameTints: %d authors, plain=%s",
 		static_cast<int>(lineCounts.size()), m_blamePlainAuthor.c_str());
 }
@@ -4493,7 +4610,207 @@ CEColor CMergeEditView::GetBlameBackColor(const std::wstring& author) const
 	if (it == m_blameTints.end())
 		return plain;
 
-	return BlendBlameTint(plain, it->second);
+	return BlendBlameTint(plain, it->second, BLAME_TINT_PERCENT);
+}
+
+/**
+ * @brief True when the author passed is the one highlighted in the gutter.
+ */
+bool CMergeEditView::IsBlameAuthorSelected(const std::wstring& author) const
+{
+	return !m_blameSelectedAuthor.empty() && !author.empty()
+		&& BlameAuthorEquals(author, m_blameSelectedAuthor);
+}
+
+/**
+ * @brief Gutter band colour of the highlighted author.
+ *
+ * The same accent as the tint, mixed harder, so the picked author's rows stand
+ * out from the other authors' bands instead of blending into them.
+ */
+CEColor CMergeEditView::GetBlameSelectedBandColor() const
+{
+	if (m_blameSelectedAccent < 0)
+		return GetColor(COLORINDEX_SELMARGIN);
+	return BlendBlameTint(GetColor(COLORINDEX_SELMARGIN), m_blameSelectedAccent,
+		BLAME_SELECT_BAND_PERCENT);
+}
+
+/**
+ * @brief Resolve the accent slot of the highlighted author from the maps.
+ *
+ * Called after the tint maps are rebuilt; a pick that no longer matches any
+ * author is dropped. The busiest author keeps its pick with no accent: it is
+ * only marked in the location pane, with a neutral grey.
+ */
+void CMergeEditView::ResolveBlameSelectedAccent()
+{
+	m_blameSelectedAccent = -1;
+	if (m_blameSelectedAuthor.empty())
+		return;
+
+	const std::wstring key = BlameAuthorKey(m_blameSelectedAuthor);
+	if (key == m_blamePlainAuthor)
+		return;
+
+	const auto it = m_blameTints.find(key);
+	if (it == m_blameTints.end())
+	{
+		m_blameSelectedAuthor.clear();
+		return;
+	}
+	m_blameSelectedAccent = it->second;
+}
+
+/**
+ * @brief Background colour marking the highlighted author's lines in the text.
+ *
+ * Mixed from the normal text background, not from the diff colour, so every
+ * line of the author reads the same whether it sits inside a difference or in
+ * plain text. The text colour is left to the caller: diff lines keep their own
+ * (light on dark schemes), the rest keep the syntax colour. The busiest author
+ * has no accent, so its lines use a light neutral grey.
+ */
+CEColor CMergeEditView::GetBlameHighlightColor() const
+{
+	if (m_blameSelectedAccent < 0)
+		return BlendBlameColor(GetColor(COLORINDEX_BKGND), RGB(128, 128, 128),
+			BLAME_PLAIN_HIGHLIGHT_PERCENT);
+	return BlendBlameTint(GetColor(COLORINDEX_BKGND), m_blameSelectedAccent,
+		BLAME_HIGHLIGHT_PERCENT);
+}
+
+/**
+ * @brief Colour marking the selected author's lines in the location pane.
+ *
+ * Tinted authors use their text highlight colour so the map and the code
+ * read as one thing. The busiest author has no accent and no text highlight,
+ * so its lines are marked in a neutral grey instead; the map still shows
+ * where that author worked without touching the code background.
+ */
+CEColor CMergeEditView::GetBlameLocationColor() const
+{
+	if (m_blameSelectedAccent >= 0)
+		return GetBlameHighlightColor();
+	return BlendBlameColor(GetColor(COLORINDEX_BKGND), RGB(128, 128, 128),
+		BLAME_HIGHLIGHT_PERCENT);
+}
+
+/**
+ * @brief True when the view line belongs to the selected author.
+ *
+ * Ghost lines have no counterpart in the file, so they are never selected.
+ */
+bool CMergeEditView::IsBlameLineSelected(int nLineIndex) const
+{
+	if (m_blameSelectedAuthor.empty() || m_pBlame == nullptr)
+		return false;
+	if (nLineIndex < 0 || nLineIndex >= GetLineCount())
+		return false;
+	if (GetLineFlags(nLineIndex) & LF_GHOST)
+		return false;
+
+	const int realLine = ComputeRealLine(nLineIndex);
+	if (realLine < 0 || realLine >= static_cast<int>(m_pBlame->lines.size()))
+		return false;
+
+	const CBlameLine& line = m_pBlame->lines[static_cast<size_t>(realLine)];
+	return IsBlameAuthorSelected(line.author);
+}
+
+/**
+ * @brief True when the view line belongs to the highlighted author.
+ *
+ * Every selected author is highlighted in the text now; the untinted busiest
+ * author simply uses the neutral grey from GetBlameHighlightColor().
+ */
+bool CMergeEditView::IsBlameHighlighted(int nLineIndex) const
+{
+	return IsBlameLineSelected(nLineIndex);
+}
+
+/**
+ * @brief Drop the author highlight and repaint the views that show it.
+ */
+void CMergeEditView::ClearBlameHighlight()
+{
+	if (m_blameSelectedAuthor.empty())
+		return;
+	m_blameSelectedAuthor.clear();
+	m_blameSelectedAccent = -1;
+	Invalidate();
+	RepaintLocationPane();
+}
+
+/**
+ * @brief Pick an author for highlighting, or drop the pick when it repeats.
+ *
+ * Every author named in the gutter can be picked. Tinted authors get the
+ * background highlight in the text, gutter and location pane; the busiest
+ * author, which has no accent, gets the location pane grey only.
+ * Clicking the same author again clears the pick, which keeps a single
+ * click enough to show and hide it without needing a menu command.
+ */
+void CMergeEditView::SetBlameHighlight(const std::wstring& author)
+{
+	if (author.empty())
+		return;
+
+	const std::wstring key = BlameAuthorKey(author);
+	if (key != m_blamePlainAuthor && m_blameTints.find(key) == m_blameTints.end())
+		return;
+
+	if (BlameAuthorEquals(author, m_blameSelectedAuthor))
+	{
+		ClearBlameHighlight();
+		return;
+	}
+
+	m_blameSelectedAuthor = author;
+	ResolveBlameSelectedAccent();
+	if (m_blameSelectedAuthor.empty())
+		return;
+
+	Invalidate();
+	RepaintLocationPane();
+}
+
+/**
+ * @brief Toggle the highlight when a click landed on the author column.
+ *
+ * Only the author cell is clickable: the revision and date cells keep the
+ * base view's behaviour of selecting the line that was clicked. Column
+ * positions mirror the layout DrawMargin() paints.
+ * @return true when the click was consumed by the gutter.
+ */
+bool CMergeEditView::HandleBlameAuthorClick(const CPoint& point)
+{
+	if (m_pBlame == nullptr || m_pBlame->lines.empty() || !IsBlameColumnVisible(1))
+		return false;
+
+	const int charWidth = GetCharWidth();
+	if (charWidth <= 0 || point.y < GetTopMarginHeight())
+		return false;
+
+	int x = BLAME_PADDING_CHARS * charWidth;
+	if (IsBlameColumnVisible(0))
+		x += (m_nBlameRevChars + 1) * charWidth;
+	if (point.x < x || point.x >= x + m_nBlameAuthorChars * charWidth)
+		return false;
+
+	const int line = BlameLineFromPoint(point);
+	if (line < 0 || (GetLineFlags(line) & LF_GHOST))
+		return false;
+	const int realLine = ComputeRealLine(line);
+	if (realLine < 0 || realLine >= static_cast<int>(m_pBlame->lines.size()))
+		return false;
+
+	const std::wstring& author = m_pBlame->lines[static_cast<size_t>(realLine)].author;
+	if (author.empty())
+		return false;
+
+	SetBlameHighlight(author);
+	return true;
 }
 
 /**
@@ -4639,12 +4956,13 @@ void CMergeEditView::SyncBlamePaneShift(int blameWidth)
 int CMergeEditView::BlameLineFromPoint(CPoint point)
 {
 	const int lineHeight = GetLineHeight();
-	if (lineHeight <= 0 || point.y < 0)
+	const int topMargin = GetTopMarginHeight();
+	if (lineHeight <= 0 || point.y < topMargin)
 		return -1;
 
 	int line = -1;
 	int subLineInLine = 0;
-	GetLineBySubLine(m_nTopSubLine + point.y / lineHeight, line, subLineInLine);
+	GetLineBySubLine(m_nTopSubLine + (point.y - topMargin) / lineHeight, line, subLineInLine);
 	return line;
 }
 
@@ -4693,6 +5011,8 @@ void CMergeEditView::UpdateBlameTooltip(CPoint point)
 	wchar_t text[512] = {};
 	swprintf_s(text, L"Revision: %s\nAuthor: %s\nDate: %s",
 		revision.c_str(), author.c_str(), when.c_str());
+	if (IsBlameColumnVisible(1) && !info.author.empty())
+		wcscat_s(text, L"\nClick the author name to highlight their lines.");
 	m_blameTip.UpdateTipText(text, this, 1);
 
 	// The control's own hover timer does not run for a tool that is bound to a
@@ -4770,8 +5090,14 @@ void CMergeEditView::DrawMargin(const CRect& rect, int nLineIndex, int nLineNumb
 
 	// The band is tinted per author so neighbouring contributions can be told
 	// apart; a selected line keeps the selection colour so a drag still shows.
-	const CEColor bandColor = (!selectedLine && pLine != nullptr)
-		? GetBlameBackColor(pLine->author) : backColor;
+	// The author picked for highlighting gets a stronger mix of its accent, so
+	// the rows that belong to it stand out even against other authors' bands.
+	CEColor bandColor = backColor;
+	if (!selectedLine && pLine != nullptr)
+	{
+		bandColor = IsBlameAuthorSelected(pLine->author)
+			? GetBlameSelectedBandColor() : GetBlameBackColor(pLine->author);
+	}
 
 	m_pCrystalRenderer->SetBkColor(bandColor);
 	m_pCrystalRenderer->FillRectangle(rcBlame);

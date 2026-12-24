@@ -119,11 +119,28 @@ private:
 	std::wstring m_blamePlainAuthor;
 	/** @brief Accent index per author, keyed by the case folded author name. */
 	std::map<std::wstring, int> m_blameTints;
+	/** @brief Author picked in the gutter, empty when nothing is highlighted. */
+	std::wstring m_blameSelectedAuthor;
+	/** @brief Accent slot of the picked author, -1 when not resolved. */
+	int m_blameSelectedAccent = -1;
 
 	/** @brief Rebuild the author to accent mapping from the loaded blame data. */
 	void UpdateBlameTints();
 	/** @brief Background colour of the gutter for one author. */
 	CEColor GetBlameBackColor(const std::wstring& author) const;
+	/** @brief True when the author passed is the highlighted one. */
+	bool IsBlameAuthorSelected(const std::wstring& author) const;
+	/** @brief Gutter band colour of the highlighted author, stronger than the tint. */
+	CEColor GetBlameSelectedBandColor() const;
+	/** @brief Set or clear the highlighted author and repaint what shows it. */
+	void SetBlameHighlight(const std::wstring& author);
+	/** @brief Toggle the highlight when a click hit the author column. */
+	bool HandleBlameAuthorClick(const CPoint& point);
+	/** @brief Resolve the accent slot of the highlighted author from the maps. */
+	void ResolveBlameSelectedAccent();
+	/** @brief Colors for one line without the blame author highlight. */
+	void GetLineColorsCore(int nLineIndex, DWORD ignoreFlags, CEColor& crBkgnd,
+		CEColor& crText, bool& bDrawWhitespace);
 
 // Attributes
 public:
@@ -228,6 +245,21 @@ public:
 	void UpdateBlameTooltip(CPoint point);
 	/** @brief Move the pane splitter so the gutter takes width from both panes. */
 	void SyncBlamePaneShift(int blameWidth);
+	/** @brief True when a blame author is selected in the gutter. */
+	bool HasBlameHighlight() const { return !m_blameSelectedAuthor.empty(); }
+	/** @brief True when the view line belongs to the highlighted author. */
+	bool IsBlameHighlighted(int nLineIndex) const;
+	/** @brief True when the view line belongs to the selected author, whichever author. */
+	bool IsBlameLineSelected(int nLineIndex) const;
+	/** @brief Background colour marking the highlighted author's lines in the text. */
+	CEColor GetBlameHighlightColor() const;
+	/** @brief Colour marking the selected author's lines in the location pane. */
+	CEColor GetBlameLocationColor() const;
+	/** @brief Drop the author highlight and repaint the views that show it. */
+	void ClearBlameHighlight();
+	/** @brief Colors for one line, leaving the blame author highlight out. */
+	void GetDiffLineColors(int nLineIndex, CEColor& crBkgnd, CEColor& crText,
+		bool& bDrawWhitespace);
 	virtual int GetMarginWidth(CDC* pdc = nullptr) override;
 	virtual void DrawMargin(const CRect& rect, int nLineIndex, int nLineNumber) override;
 
@@ -315,6 +347,7 @@ protected:
 	afx_msg void OnUpdateNextdiffRO(CCmdUI* pCmdUI);
 	afx_msg void OnPrevdiffRO();
 	afx_msg void OnUpdatePrevdiffRO(CCmdUI* pCmdUI);
+	afx_msg void OnLButtonDown(UINT nFlags, CPoint point);
 	afx_msg void OnLButtonDblClk(UINT nFlags, CPoint point);
 	afx_msg void OnLButtonUp(UINT nFlags, CPoint point);
 	afx_msg void OnRButtonUp(UINT nFlags, CPoint point);

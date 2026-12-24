@@ -445,7 +445,7 @@ void CLocationView::OnDraw(CDC* pDC)
 						DrawRect(&dc, r, RGB(255, 0, 0), false);
 				}
 				// Draw block
-				pDoc->GetView(0, pane)->GetLineColors2((*iter).top_line, 0, cr[pane], crt, bwh);
+				pDoc->GetView(0, pane)->GetDiffLineColors((*iter).top_line, cr[pane], crt, bwh);
 				CRect r(m_bar[pane].left, (*iter).top_coord, m_bar[pane].right, (*iter).bottom_coord);
 				DrawRect(&dc, r, cr[pane], bInsideDiff);
 			}
@@ -506,6 +506,10 @@ void CLocationView::OnDraw(CDC* pDC)
 
 	if (m_displayMovedBlocks)
 		DrawConnectLines(&dc);
+
+	// The author picked in the blame gutter keeps its lines visible across the
+	// whole map, not only where they happen to sit inside a difference.
+	DrawBlameHighlights(&dc, nGroup);
 
 	m_pSavedBackgroundBitmap.reset(CopyRectToBitmap(&dc, rc));
 
@@ -1109,4 +1113,73 @@ void CLocationView::DrawDiffMarker(CDC* pDC, int yCoord)
 
 	pDC->SelectObject(pOldBrush);
 	pDC->SelectObject(oldObj);
+}
+
+/**
+ * @brief Paint the lines of the blame author picked in the gutter.
+ *
+ * The bars only carry difference blocks, so plain lines have no colour of
+ * their own. Highlighting the picked author therefore needs its own pass: the
+ * lines are walked in order and runs of them are filled with the author's
+ * highlight colour (neutral grey for the untinted busiest author), which is
+ * what makes the map and the text read as one thing.
+ * @param [in] pDC    Draw context.
+ * @param [in] nGroup Active merge group.
+ */
+void CLocationView::DrawBlameHighlights(CDC* pDC, int nGroup)
+{
+	CMergeDoc* pDoc = GetDocument();
+
+	// Only the pane that shows a blame gutter can have an author picked.
+	CMergeEditView* pBlamed = nullptr;
+	int nBlamedPane = -1;
+	for (int pane = 0; pane < pDoc->m_nBuffers; ++pane)
+	{
+		CMergeEditView* pView = pDoc->GetView(nGroup, pane);
+		if (pView != nullptr && pView->HasBlameHighlight())
+		{
+			pBlamed = pView;
+			nBlamedPane = pane;
+			break;
+		}
+	}
+	if (pBlamed == nullptr)
+		return;
+
+	const COLORREF clrHighlight = pBlamed->GetBlameLocationColor();
+	const int nLines = pBlamed->GetLineCount();
+	int nRunStart = -1;
+
+	// The loop runs one past the last line so a run that reaches the end of
+	// the file is flushed like any other.
+	for (int line = 0; line <= nLines; ++line)
+	{
+		if (line < nLines && pBlamed->IsBlameLineSelected(line))
+		{
+			if (nRunStart < 0)
+				nRunStart = line;
+			continue;
+		}
+		if (nRunStart < 0)
+			continue;
+
+		// Subline indices rather than line indices, so word wrap keeps the
+		// highlight in step with the blocks calculated for the differences.
+		const int nTopSub = pBlamed->GetSubLineIndex(nRunStart);
+		const int nBottomSub = (line < nLines)
+			? pBlamed->GetSubLineIndex(line) : pBlamed->GetSubLineCount();
+		int nTop = static_cast<int>(nTopSub * m_lineInPix + Y_OFFSET);
+		int nBottom = static_cast<int>(nBottomSub * m_lineInPix + Y_OFFSET);
+
+		// A single line can be shorter than one pixel in long files, and a
+		// zero height rectangle would make the author invisible there.
+		if (nBottom <= nTop)
+			nBottom = nTop + 1;
+
+		CRect r(m_bar[nBlamedPane].left, nTop, m_bar[nBlamedPane].right, nBottom);
+		r.DeflateRect(1, 0);
+		pDC->FillSolidRect(r, clrHighlight);
+
+		nRunStart = -1;
+	}
 }

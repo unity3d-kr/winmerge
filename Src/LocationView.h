@@ -85,6 +85,7 @@ protected:
 	void DrawVisibleAreaRect(CDC* pDC, int nTopLine = -1, int nBottomLine = -1);
 	void DrawConnectLines(CDC* pDC);
 	void DrawDiffMarker(CDC* pDC, int yCoord);
+	void DrawBlameHighlights(CDC* pDC, int nGroup);
 	void CalculateBars();
 	void CalculateBlocks();
 	void CalculateBlocksPixel(int nBlockStart, int nBlockEnd,
